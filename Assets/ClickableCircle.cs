@@ -97,64 +97,52 @@ public class ClickableCircle : NetworkBehaviour
 
     void OnMouseDown()
     {
-        // Debug.Log("*** ONMOUSEDOWN CALLED ***");
-        // Debug.Log($"Tile clicked! CircleManager exists: {CircleManager.Instance != null}");
-        
-        // if (CircleManager.Instance != null)
-        // {
-        //     Debug.Log($"Is current player turn: {CircleManager.Instance.IsCurrentPlayerTurn()}");
-        //     Debug.Log($"Is empty: {IsEmpty}");
-        //     Debug.Log($"Current tile state: {TileState}");
-        // }
-        
-        // Only allow clicks if it's the current player's turn and tile is empty
-        if (CircleManager.Instance != null && 
-            CircleManager.Instance.IsCurrentPlayerTurn() && 
-            IsEmpty)
-        {
-            // Debug.Log($"*** CLIENT {NetworkManager.Singleton.LocalClientId} ATTEMPTING TO PLACE MARK (OnMouseDown) ***");
-            
-            // Get the client's player mark before sending RPC
-            int clientPlayerMark = CircleManager.Instance.GetCurrentPlayerMark();
-            
-            // Send RPC with the client's player mark
-            PlaceMarkServerRpc(clientPlayerMark);
-        }
-        else
-        {
-            // Debug.Log($"*** CLIENT {NetworkManager.Singleton.LocalClientId} CLICK IGNORED (OnMouseDown) - Conditions: CircleManager={CircleManager.Instance != null}, IsMyTurn={CircleManager.Instance?.IsCurrentPlayerTurn() ?? false}, IsEmpty={IsEmpty} ***");
-        }
-        // else
-        // {
-        //     Debug.Log("Click ignored - conditions not met");
-        // }
+        TryClientPlace();
     }
-    
+
+    private void TryClientPlace()
+    {
+        if (CircleManager.Instance == null) return;
+        if (!NetworkManager.Singleton.IsConnectedClient) return;
+        if (CircleManager.Instance.GameState != 0) return;          // 游戏未进行
+        if (!CircleManager.Instance.IsCurrentPlayerTurn()) return;  // 不是你的回合
+        if (!IsEmpty) return;
+
+        // 客户端发起请求（服务器会重新校验与计算 mark）
+        PlaceMarkServerRpc(0); // 参数已无意义，服务器忽略
+    }
 
     [Rpc(SendTo.Server)]
-    private void PlaceMarkServerRpc(int clientPlayerMark)
+    private void PlaceMarkServerRpc(int ignoredClientPlayerMark, RpcParams rpcParams = default)
     {
-        // Debug.Log($"*** PLACING MARK SERVER RPC CALLED ON SERVER - Client: {NetworkManager.Singleton.LocalClientId} ***");
-        if (IsEmpty && CircleManager.Instance != null)
+        if (CircleManager.Instance == null) return;
+        if (!IsEmpty) return;
+        if (CircleManager.Instance.GameState != 0) return;
+
+        // 发送者真实 clientId
+        ulong senderId = rpcParams.Receive.SenderClientId;
+
+        // 当前应下子的玩家（0-based 转 1-based）
+        int expectedPlayerNumber = CircleManager.Instance.PlayerTurn + 1;
+
+        // 通过 clientId 推导（与你现有 CircleManager 的逻辑一致）
+        int senderPlayerNumber = (int)(senderId % 1000000) + 1;
+
+        // 验证：是否轮到该玩家
+        if (senderPlayerNumber != expectedPlayerNumber)
         {
-            // Use the client's player mark that was passed in
-            // Debug.Log($"*** PLACING MARK {clientPlayerMark} ON TILE ***");
-            tileState.Value = clientPlayerMark;
-            
-            // End turn
-            // Debug.Log("Calling EndTurn()");
-            CircleManager.Instance.EndTurn();
+            return; // 非法/过期点击
         }
-        else
-        {
-            // Debug.Log($"*** CANNOT PLACE MARK - IsEmpty: {IsEmpty}, CircleManager exists: {CircleManager.Instance != null} ***");
-        }
+
+        // 服务器赋值（忽略客户端传来的 mark）
+        tileState.Value = senderPlayerNumber;
+
+        // 推进回合 & 可能触发胜负检测
+        CircleManager.Instance.EndTurn();
     }
-    
-    
+
     private void OnTileStateChanged(int previousValue, int newValue)
     {
-        // Debug.Log($"*** TILE STATE CHANGED: {previousValue} → {newValue} ***");
         UpdateVisualState();
     }
     
